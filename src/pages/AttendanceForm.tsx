@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { Calendar, MapPin, Clock, UserCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { dbService } from '../services/db';
 import type { Meeting } from '../services/db';
 import { useToast } from '../context/ToastContext';
@@ -35,7 +34,10 @@ export const AttendanceForm: React.FC = () => {
       }
 
       try {
-        const meet = await dbService.getMeetingById(meetingId);
+        const [meet, settings] = await Promise.all([
+          dbService.getMeetingById(meetingId),
+          dbService.getSettings()
+        ]);
         if (!meet) {
           setErrorState("Meeting not found. Verify the QR link.");
           setLoading(false);
@@ -47,21 +49,18 @@ export const AttendanceForm: React.FC = () => {
         // Assert validations early for UX feedback
         if (!meet.attendanceOpen) {
           setErrorState("Attendance has been closed by the administrator.");
-        } else {
-          const settings = await dbService.getSettings();
-          if (!settings.allowOutsideHours) {
-            const now = new Date();
-            const todayStr = getLocalDateString(now);
-            const startTimeObj = parseLocalDateTime(meet.date, meet.startTime);
-            const endTimeObj = parseLocalDateTime(meet.date, meet.endTime);
+        } else if (!settings.allowOutsideHours) {
+          const now = new Date();
+          const todayStr = getLocalDateString(now);
+          const startTimeObj = parseLocalDateTime(meet.date, meet.startTime);
+          const endTimeObj = parseLocalDateTime(meet.date, meet.endTime);
 
-            if (now.getTime() < startTimeObj.getTime() || now.getTime() > endTimeObj.getTime()) {
-              setErrorState(
-                todayStr !== meet.date
-                  ? `Attendance session is restricted. Active hours: ${meet.startTime} to ${meet.endTime} on ${meet.date}.`
-                  : `Attendance session is restricted. Active hours: ${meet.startTime} to ${meet.endTime}.`
-              );
-            }
+          if (now.getTime() < startTimeObj.getTime() || now.getTime() > endTimeObj.getTime()) {
+            setErrorState(
+              todayStr !== meet.date
+                ? `Attendance session is restricted. Active hours: ${meet.startTime} to ${meet.endTime} on ${meet.date}.`
+                : `Attendance session is restricted. Active hours: ${meet.startTime} to ${meet.endTime}.`
+            );
           }
         }
       } catch (err: any) {
@@ -120,13 +119,17 @@ export const AttendanceForm: React.FC = () => {
       setMarked(true);
       showToast("Attendance logged successfully!", "success");
       
-      // Confetti burst
-      confetti({
-        particleCount: 150,
-        spread: 80,
-        origin: { y: 0.6 },
-        colors: ['#00FF88', '#00CC66', '#ffffff']
-      });
+      // Confetti burst loaded lazily after success
+      import('canvas-confetti')
+        .then(({ default: confetti }) => {
+          confetti({
+            particleCount: 150,
+            spread: 80,
+            origin: { y: 0.6 },
+            colors: ['#00FF88', '#00CC66', '#ffffff']
+          });
+        })
+        .catch(() => {});
 
     } catch (err: any) {
       showToast(err.message || "Failed to mark attendance.", "error");

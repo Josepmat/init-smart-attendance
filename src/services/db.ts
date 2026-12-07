@@ -199,6 +199,9 @@ const normalizeAttendance = (id: string, data: any): Attendance => ({
 
 const hasFirestoreDb = (): boolean => isFirebaseConfigured && !!db;
 
+let cachedSettings: { value: AppSettings; expiresAt: number } | null = null;
+const SETTINGS_CACHE_TTL_MS = 30_000;
+
 // ----------------------------------------------------
 // DATABASE SERVICE IMPLEMENTATION
 // ----------------------------------------------------
@@ -209,26 +212,35 @@ export const dbService = {
   // ==========================================
 
   getSettings: async (): Promise<AppSettings> => {
-    if (hasFirestoreDb()) {
+    if (cachedSettings && Date.now() < cachedSettings.expiresAt) {
+      return cachedSettings.value;
+    }
+
+    if (hasFirestoreDb() && db) {
       try {
         const snap = await getDoc(doc(db, 'settings', 'general'));
         if (snap.exists()) {
           const data = snap.data();
-          return {
+          const resolved: AppSettings = {
             allowOutsideHours: Boolean(data.allowOutsideHours),
             defaultSessionDuration: Number(data.defaultSessionDuration) || 60
           };
+          cachedSettings = { value: resolved, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+          return resolved;
         }
       } catch (err) {
         console.warn('Could not fetch settings from Firestore, using defaults:', err);
       }
+      cachedSettings = { value: DEFAULT_SETTINGS, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
       return DEFAULT_SETTINGS;
     }
 
     try {
       const saved = localStorage.getItem('init_settings');
       if (saved) {
-        return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+        const resolved = { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+        cachedSettings = { value: resolved, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+        return resolved;
       }
     } catch {
       // Ignore malformed localStorage
@@ -237,7 +249,8 @@ export const dbService = {
   },
 
   saveSettings: async (settings: AppSettings): Promise<void> => {
-    if (hasFirestoreDb()) {
+    cachedSettings = { value: settings, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+    if (hasFirestoreDb() && db) {
       await setDoc(doc(db, 'settings', 'general'), settings, { merge: true });
     } else {
       localStorage.setItem('init_settings', JSON.stringify(settings));
@@ -249,8 +262,9 @@ export const dbService = {
   // ==========================================
 
   getMembers: async (): Promise<Member[]> => {
-    if (hasFirestoreDb()) {
-      const q = query(collection(db, 'members'));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const q = query(collection(firestore, 'members'));
       const snapshot = await getDocs(q);
       return snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() } as Member));
     }
@@ -261,9 +275,10 @@ export const dbService = {
     const normalized = admissionNumber.trim().toUpperCase();
     if (!normalized) return null;
 
-    if (hasFirestoreDb()) {
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
       const q = query(
-        collection(db, 'members'),
+        collection(firestore, 'members'),
         where('admissionNumber', '==', normalized),
         limit(1)
       );
@@ -296,8 +311,9 @@ export const dbService = {
       throw new Error(`Member with Admission Number ${normalizedMember.admissionNumber} already exists.`);
     }
 
-    if (hasFirestoreDb()) {
-      const docRef = await addDoc(collection(db, 'members'), normalizedMember);
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const docRef = await addDoc(collection(firestore, 'members'), normalizedMember);
       return docRef.id;
     }
 
@@ -317,8 +333,9 @@ export const dbService = {
       sanitized.name = sanitized.name.trim();
     }
 
-    if (hasFirestoreDb()) {
-      const docRef = doc(db, 'members', id);
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const docRef = doc(firestore, 'members', id);
       await updateDoc(docRef, sanitized as any);
     } else {
       const current = getLocalCollection('init_members');
@@ -331,8 +348,9 @@ export const dbService = {
   },
 
   deleteMember: async (id: string): Promise<void> => {
-    if (hasFirestoreDb()) {
-      await deleteDoc(doc(db, 'members', id));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      await deleteDoc(doc(firestore, 'members', id));
     } else {
       const filtered = getLocalCollection('init_members').filter(m => m.id !== id);
       saveLocalCollection('init_members', filtered);
@@ -345,11 +363,12 @@ export const dbService = {
     const existing = await dbService.getMembers();
     const existingAdmissions = new Set(existing.map(m => m.admissionNumber.trim().toUpperCase()));
 
-    if (hasFirestoreDb()) {
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
       for (const m of imported) {
         const adm = m.admissionNumber.trim().toUpperCase();
         if (!existingAdmissions.has(adm)) {
-          await addDoc(collection(db, 'members'), {
+          await addDoc(collection(firestore, 'members'), {
             ...m,
             admissionNumber: adm,
             name: m.name.trim()
@@ -383,8 +402,9 @@ export const dbService = {
   // ==========================================
 
   getMeetings: async (): Promise<Meeting[]> => {
-    if (hasFirestoreDb()) {
-      const q = query(collection(db, 'meetings'), orderBy('createdAt', 'desc'));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const q = query(collection(firestore, 'meetings'), orderBy('createdAt', 'desc'));
       const snapshot = await getDocs(q);
       return snapshot.docs.map(docSnap => normalizeMeeting(docSnap.id, docSnap.data()));
     }
@@ -393,8 +413,9 @@ export const dbService = {
   },
 
   getMeetingById: async (id: string): Promise<Meeting | null> => {
-    if (hasFirestoreDb()) {
-      const snapshot = await getDoc(doc(db, 'meetings', id));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const snapshot = await getDoc(doc(firestore, 'meetings', id));
       if (snapshot.exists()) {
         return normalizeMeeting(snapshot.id, snapshot.data());
       }
@@ -405,14 +426,15 @@ export const dbService = {
   },
 
   createMeeting: async (meeting: Omit<Meeting, 'id' | 'createdAt' | 'attendanceOpen'>): Promise<string> => {
+    const firestore = isFirebaseConfigured ? db : null;
     const newMeeting = {
       ...meeting,
       attendanceOpen: true,
-      createdAt: hasFirestoreDb() ? serverTimestamp() : new Date().toISOString()
+      createdAt: firestore ? serverTimestamp() : new Date().toISOString()
     };
 
-    if (hasFirestoreDb()) {
-      const docRef = await addDoc(collection(db, 'meetings'), newMeeting);
+    if (firestore) {
+      const docRef = await addDoc(collection(firestore, 'meetings'), newMeeting);
       return docRef.id;
     }
 
@@ -424,8 +446,9 @@ export const dbService = {
   },
 
   updateMeeting: async (id: string, meeting: Partial<Meeting>): Promise<void> => {
-    if (hasFirestoreDb()) {
-      await updateDoc(doc(db, 'meetings', id), meeting as any);
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      await updateDoc(doc(firestore, 'meetings', id), meeting as any);
     } else {
       const current = getLocalCollection('init_meetings');
       const idx = current.findIndex(m => m.id === id);
@@ -437,11 +460,12 @@ export const dbService = {
   },
 
   deleteMeeting: async (id: string): Promise<void> => {
-    if (hasFirestoreDb()) {
-      await deleteDoc(doc(db, 'meetings', id));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      await deleteDoc(doc(firestore, 'meetings', id));
       const attendances = await dbService.getAttendanceForMeeting(id);
       for (const att of attendances) {
-        if (att.id) await deleteDoc(doc(db, 'attendance', att.id));
+        if (att.id) await deleteDoc(doc(firestore, 'attendance', att.id));
       }
     } else {
       const meetings = getLocalCollection('init_meetings').filter(m => m.id !== id);
@@ -461,8 +485,9 @@ export const dbService = {
   // ==========================================
 
   getAttendanceLogs: async (): Promise<Attendance[]> => {
-    if (hasFirestoreDb()) {
-      const q = query(collection(db, 'attendance'), orderBy('timestamp', 'desc'));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const q = query(collection(firestore, 'attendance'), orderBy('timestamp', 'desc'));
       const snapshot = await getDocs(q);
       return snapshot.docs.map(docSnap => normalizeAttendance(docSnap.id, docSnap.data()));
     }
@@ -471,8 +496,9 @@ export const dbService = {
   },
 
   getAttendanceForMeeting: async (meetingId: string): Promise<Attendance[]> => {
-    if (hasFirestoreDb()) {
-      const q = query(collection(db, 'attendance'), where('meetingId', '==', meetingId));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const q = query(collection(firestore, 'attendance'), where('meetingId', '==', meetingId));
       const snapshot = await getDocs(q);
       return snapshot.docs.map(docSnap => normalizeAttendance(docSnap.id, docSnap.data()));
     }
@@ -480,10 +506,11 @@ export const dbService = {
   },
 
   clearAttendanceLogs: async (): Promise<void> => {
-    if (hasFirestoreDb()) {
-      const snapshot = await getDocs(collection(db, 'attendance'));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const snapshot = await getDocs(collection(firestore, 'attendance'));
       for (const docSnap of snapshot.docs) {
-        await deleteDoc(doc(db, 'attendance', docSnap.id));
+        await deleteDoc(doc(firestore, 'attendance', docSnap.id));
       }
     } else {
       saveLocalCollection('init_attendance', []);
@@ -505,9 +532,22 @@ export const dbService = {
     deviceInfo: string
   ): Promise<string> => {
     const normalizedAdm = admissionNumber.trim().toUpperCase();
+    const deterministicId = `${meetingId}_${normalizedAdm.replace(/[^A-Z0-9_-]/g, '_')}`;
+    const firestoreReady = hasFirestoreDb() && db;
 
-    // 1. Fetch meeting
-    const meeting = await dbService.getMeetingById(meetingId);
+    // Fetch meeting, settings, member lookup, and duplicate check in parallel (1 roundtrip)
+    const [meeting, settings, member, alreadyMarked] = await Promise.all([
+      dbService.getMeetingById(meetingId),
+      dbService.getSettings(),
+      dbService.findMemberByAdmissionNumber(normalizedAdm),
+      firestoreReady
+        ? getDoc(doc(db!, 'attendance', deterministicId)).then(snap => snap.exists())
+        : dbService.getAttendanceForMeeting(meetingId).then(records =>
+            records.some(r => r.admissionNumber.trim().toUpperCase() === normalizedAdm)
+          )
+    ]);
+
+    // 1. Validate meeting
     if (!meeting) {
       throw new Error("Meeting not found.");
     }
@@ -518,7 +558,6 @@ export const dbService = {
     }
 
     // Rule: Allowed only during meeting time bounds (unless admin enabled bypass)
-    const settings = await dbService.getSettings();
     if (!settings.allowOutsideHours) {
       const now = new Date();
       const startTimeObj = parseLocalDateTime(meeting.date, meeting.startTime);
@@ -529,10 +568,7 @@ export const dbService = {
       }
     }
 
-    // 2. Fetch member from DB by admissionNumber
-    const member = await dbService.findMemberByAdmissionNumber(normalizedAdm);
-
-    // Rule: If member not found
+    // 2. Validate member
     if (!member) {
       throw new Error("Member not found.");
     }
@@ -549,21 +585,8 @@ export const dbService = {
     }
 
     // 3. Prevent duplicate attendance
-    const deterministicId = `${meetingId}_${normalizedAdm.replace(/[^A-Z0-9_-]/g, '_')}`;
-
-    if (hasFirestoreDb()) {
-      const existingDoc = await getDoc(doc(db, 'attendance', deterministicId));
-      if (existingDoc.exists()) {
-        throw new Error("Attendance already marked.");
-      }
-    } else {
-      const attendanceRecords = await dbService.getAttendanceForMeeting(meetingId);
-      const alreadyMarked = attendanceRecords.some(
-        r => r.admissionNumber.trim().toUpperCase() === normalizedAdm
-      );
-      if (alreadyMarked) {
-        throw new Error("Attendance already marked.");
-      }
+    if (alreadyMarked) {
+      throw new Error("Attendance already marked.");
     }
 
     // 4. Save attendance
@@ -573,12 +596,12 @@ export const dbService = {
       admissionNumber: member.admissionNumber,
       name: member.name,
       meetingTitle: meeting.meetingTitle,
-      timestamp: hasFirestoreDb() ? serverTimestamp() : new Date().toISOString(),
+      timestamp: firestoreReady ? serverTimestamp() : new Date().toISOString(),
       status: 'present',
       deviceInfo
     };
 
-    if (hasFirestoreDb()) {
+    if (firestoreReady && db) {
       await setDoc(doc(db, 'attendance', deterministicId), attendanceRecord);
       return deterministicId;
     }
@@ -598,8 +621,9 @@ export const dbService = {
     callback: (logs: Attendance[]) => void,
     onError?: (error: Error) => void
   ): (() => void) => {
-    if (hasFirestoreDb()) {
-      const q = query(collection(db, 'attendance'), orderBy('timestamp', 'desc'));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const q = query(collection(firestore, 'attendance'), orderBy('timestamp', 'desc'));
       return onSnapshot(
         q,
         (snapshot) => {
@@ -629,8 +653,9 @@ export const dbService = {
     callback: (meetings: Meeting[]) => void,
     onError?: (error: Error) => void
   ): (() => void) => {
-    if (hasFirestoreDb()) {
-      const q = query(collection(db, 'meetings'), orderBy('createdAt', 'desc'));
+    const firestore = isFirebaseConfigured ? db : null;
+    if (firestore) {
+      const q = query(collection(firestore, 'meetings'), orderBy('createdAt', 'desc'));
       return onSnapshot(
         q,
         (snapshot) => {

@@ -6,13 +6,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>init() Smart Attendance Management System</title>
     <meta name="description" content="init() Smart Attendance Management System is a modern QR-code based student meeting check-in platform featuring glassmorphic interfaces and analytics." />
-    <!-- Preconnect & optimized font loading -->
+    <!-- Preconnect to Firestore & Google Fonts -->
+    <link rel="dns-prefetch" href="https://firestore.googleapis.com" />
+    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <style>
+      body { margin: 0; background: #0B0B0B; color: #fff; font-family: system-ui, -apple-system, sans-serif; }
+      .boot-loader { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+      .boot-spinner { width: 38px; height: 38px; border: 3px solid rgba(0,255,136,0.12); border-top-color: #00FF88; border-radius: 50%; animation: boot-spin .8s linear infinite; }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-loader">
+        <div class="boot-spinner"></div>
+        <span style="font-size:0.85rem;color:#A0A0A0;letter-spacing:0.03em;">Loading init()...</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

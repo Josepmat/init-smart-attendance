@@ -26,7 +26,11 @@ const PageLoader: React.FC = () => (
 
 // Protected Route Guard
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, loading } = useAuth();
+  const { user, loading, ensureAuthInitialized } = useAuth();
+
+  React.useEffect(() => {
+    ensureAuthInitialized();
+  }, [ensureAuthInitialized]);
   
   if (loading) {
     return <PageLoader />;

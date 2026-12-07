@@ -12,6 +12,9 @@ export default defineConfig({
             if (id.includes('xlsx') || id.includes('jspdf') || id.includes('papaparse') || id.includes('html2canvas')) {
               return 'vendor-export';
             }
+            if (id.includes('@firebase/auth') || id.includes('firebase/auth')) {
+              return 'vendor-firebase-auth';
+            }
             if (id.includes('firebase')) {
               return 'vendor-firebase';
             }

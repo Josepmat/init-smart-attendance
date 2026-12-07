@@ -1,6 +1,5 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
+import { getFirestore, type Firestore } from 'firebase/firestore';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "",
@@ -18,21 +17,27 @@ export const isFirebaseConfigured = !!(
   firebaseConfig.authDomain
 );
 
-let app;
-let auth: any = null;
-let db: any = null;
+let app: FirebaseApp | null = null;
+let db: Firestore | null = null;
+let authInstance: any = null;
 
 if (isFirebaseConfigured) {
   try {
     app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-    auth = getAuth(app);
     db = getFirestore(app);
-    console.log("Firebase initialized successfully.");
   } catch (error) {
     console.warn("Firebase initialization failed, running in demo mode:", error);
   }
-} else {
-  console.log("Firebase keys not set. Running in LocalStorage-based Demo Mode.");
 }
 
-export { auth, db };
+// Lazy-load Firebase Auth only when admin routes or login are accessed
+export const getFirebaseAuth = async () => {
+  if (!isFirebaseConfigured || !app) return null;
+  if (!authInstance) {
+    const { getAuth } = await import('firebase/auth');
+    authInstance = getAuth(app);
+  }
+  return authInstance;
+};
+
+export { db };

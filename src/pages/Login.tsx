@@ -5,13 +5,17 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 
 export const Login: React.FC = () => {
-  const { user, login, isDemoMode } = useAuth();
+  const { user, login, ensureAuthInitialized, isDemoMode } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    ensureAuthInitialized();
+  }, [ensureAuthInitialized]);
 
   // Redirect if logged in
   useEffect(() => {

@@ -1,10 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
-import { 
-  onAuthStateChanged, 
-  signInWithEmailAndPassword, 
-  signOut 
-} from 'firebase/auth';
-import { auth, isFirebaseConfigured } from '../services/firebase';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { getFirebaseAuth, isFirebaseConfigured } from '../services/firebase';
 
 interface AuthUser {
   uid: string;
@@ -17,33 +12,50 @@ interface AuthContextType {
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  ensureAuthInitialized: () => void;
   isDemoMode: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
+  const isPublicAttendanceRoute =
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/attendance/');
 
-  // Monitor Auth state
-  useEffect(() => {
-    if (isFirebaseConfigured && auth) {
-      const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-        if (firebaseUser) {
-          setUser({
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
-            displayName: firebaseUser.displayName || 'Administrator'
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loading, setLoading] = useState(!isPublicAttendanceRoute);
+  const authStartedRef = useRef(false);
+  const unsubscribeRef = useRef<(() => void) | null>(null);
+
+  const ensureAuthInitialized = useCallback(() => {
+    if (authStartedRef.current) return;
+    authStartedRef.current = true;
+
+    if (isFirebaseConfigured) {
+      setLoading(true);
+      Promise.all([getFirebaseAuth(), import('firebase/auth')])
+        .then(([auth, { onAuthStateChanged }]) => {
+          if (!auth) {
+            setLoading(false);
+            return;
+          }
+          unsubscribeRef.current = onAuthStateChanged(auth, (firebaseUser) => {
+            if (firebaseUser) {
+              setUser({
+                uid: firebaseUser.uid,
+                email: firebaseUser.email,
+                displayName: firebaseUser.displayName || 'Administrator'
+              });
+            } else {
+              setUser(null);
+            }
+            setLoading(false);
           });
-        } else {
-          setUser(null);
-        }
-        setLoading(false);
-      });
-      return () => unsubscribe();
+        })
+        .catch(() => {
+          setLoading(false);
+        });
     } else {
-      // Demo Mode Auth
       const demoAuth = localStorage.getItem('init_admin_auth');
       if (demoAuth) {
         setUser(JSON.parse(demoAuth));
@@ -54,8 +66,24 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, []);
 
+  useEffect(() => {
+    if (!isPublicAttendanceRoute) {
+      ensureAuthInitialized();
+    }
+    return () => {
+      unsubscribeRef.current?.();
+    };
+  }, [isPublicAttendanceRoute, ensureAuthInitialized]);
+
   const login = async (email: string, password: string) => {
-    if (isFirebaseConfigured && auth) {
+    if (isFirebaseConfigured) {
+      const [auth, { signInWithEmailAndPassword }] = await Promise.all([
+        getFirebaseAuth(),
+        import('firebase/auth')
+      ]);
+      if (!auth) {
+        throw new Error('Firebase Authentication is not initialized.');
+      }
       const credentials = await signInWithEmailAndPassword(auth, email, password);
       const firebaseUser = credentials.user;
       setUser({
@@ -64,8 +92,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         displayName: firebaseUser.displayName || 'Administrator'
       });
     } else {
-      // Demo mode check
-      // Credentials: admin@init.org / adminpassword123
       if (email.trim().toLowerCase() === 'admin@init.org' && password === 'adminpassword123') {
         const mockUser: AuthUser = {
           uid: 'demo_admin_uid',
@@ -81,8 +107,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const logout = async () => {
-    if (isFirebaseConfigured && auth) {
-      await signOut(auth);
+    if (isFirebaseConfigured) {
+      const [auth, { signOut }] = await Promise.all([
+        getFirebaseAuth(),
+        import('firebase/auth')
+      ]);
+      if (auth) {
+        await signOut(auth);
+      }
     } else {
       localStorage.removeItem('init_admin_auth');
     }
@@ -95,9 +127,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       loading, 
       login, 
       logout, 
+      ensureAuthInitialized,
       isDemoMode: !isFirebaseConfigured 
     }}>
-      {!loading && children}
+      {children}
     </AuthContext.Provider>
   );
 };
