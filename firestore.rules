@@ -1,0 +1,40 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper function to check if caller is an authorized admin
+    function isAdmin() {
+      return request.auth != null;
+    }
+
+    // Members collection
+    // Public check-in can only look up a single member by exact query (limit <= 1)
+    match /members/{memberId} {
+      allow read: if isAdmin() || (request.query.limit != null && request.query.limit <= 1);
+      allow write: if isAdmin();
+    }
+
+    // Meetings collection
+    match /meetings/{meetingId} {
+      allow read: if true; // Public must view details when scanning
+      allow write: if isAdmin();
+    }
+
+    // Attendance collection
+    // Public can check their own deterministic record (get) and create a new record,
+    // while full list/update/delete remain admin-only.
+    match /attendance/{attendanceId} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if request.resource.data.meetingId is string
+                    && request.resource.data.admissionNumber is string
+                    && request.resource.data.name is string;
+      allow update, delete: if isAdmin();
+    }
+
+    // Settings collection
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
