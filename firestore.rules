@@ -32,19 +32,9 @@ service cloud.firestore {
     }
 
     // Settings collection
-    // Public check-in needs general session bounds; email config is admin-only
-    match /settings/general {
+    match /settings/{settingId} {
       allow read: if true;
       allow write: if isAdmin();
-    }
-
-    match /settings/{settingId} {
-      allow read, write: if isAdmin();
-    }
-
-    // Meeting email alert logs (admin-only)
-    match /alertLogs/{logId} {
-      allow read, write: if isAdmin();
     }
   }
 }

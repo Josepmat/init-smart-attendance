@@ -58,36 +58,9 @@ export interface AppSettings {
   defaultSessionDuration: number;
 }
 
-export interface EmailAlertConfig {
-  enabled: boolean;
-  serviceId: string;
-  templateId: string;
-  publicKey: string;
-  senderName: string;
-}
-
-export interface AlertLog {
-  id?: string;
-  meetingId: string;
-  meetingTitle: string;
-  sentCount: number;
-  failedCount: number;
-  skippedCount: number;
-  sentAt: any;
-  triggeredBy: string;
-}
-
 const DEFAULT_SETTINGS: AppSettings = {
   allowOutsideHours: false,
   defaultSessionDuration: 60
-};
-
-export const DEFAULT_EMAIL_CONFIG: EmailAlertConfig = {
-  enabled: true,
-  serviceId: '',
-  templateId: '',
-  publicKey: '',
-  senderName: 'init() Department Association'
 };
 
 // ----------------------------------------------------
@@ -269,79 +242,6 @@ export const dbService = {
     } else {
       localStorage.setItem('init_settings', JSON.stringify(settings));
     }
-  },
-
-  getEmailConfig: async (): Promise<EmailAlertConfig> => {
-    if (hasFirestoreDb()) {
-      try {
-        const snap = await getDoc(doc(db, 'settings', 'email'));
-        if (snap.exists()) {
-          return { ...DEFAULT_EMAIL_CONFIG, ...snap.data() } as EmailAlertConfig;
-        }
-      } catch (err) {
-        console.warn('Could not fetch email config from Firestore:', err);
-      }
-      return DEFAULT_EMAIL_CONFIG;
-    }
-
-    try {
-      const saved = localStorage.getItem('init_email_config');
-      if (saved) {
-        return { ...DEFAULT_EMAIL_CONFIG, ...JSON.parse(saved) };
-      }
-    } catch {
-      // Ignore malformed localStorage
-    }
-    return DEFAULT_EMAIL_CONFIG;
-  },
-
-  saveEmailConfig: async (config: EmailAlertConfig): Promise<void> => {
-    const sanitized: EmailAlertConfig = {
-      enabled: Boolean(config.enabled),
-      serviceId: config.serviceId.trim(),
-      templateId: config.templateId.trim(),
-      publicKey: config.publicKey.trim(),
-      senderName: config.senderName.trim() || DEFAULT_EMAIL_CONFIG.senderName
-    };
-    if (hasFirestoreDb()) {
-      await setDoc(doc(db, 'settings', 'email'), sanitized, { merge: true });
-    } else {
-      localStorage.setItem('init_email_config', JSON.stringify(sanitized));
-    }
-  },
-
-  // ==========================================
-  // ALERT LOGS METHODS
-  // ==========================================
-
-  logMeetingAlert: async (entry: Omit<AlertLog, 'id' | 'sentAt'>): Promise<void> => {
-    const payload = {
-      ...entry,
-      sentAt: hasFirestoreDb() ? serverTimestamp() : new Date().toISOString()
-    };
-    if (hasFirestoreDb()) {
-      await addDoc(collection(db, 'alertLogs'), payload);
-    } else {
-      const current = getLocalCollection('init_alert_logs');
-      current.unshift({ id: 'alert_' + Math.random().toString(36).substring(2, 10), ...payload });
-      saveLocalCollection('init_alert_logs', current);
-    }
-  },
-
-  getAlertLogs: async (): Promise<AlertLog[]> => {
-    if (hasFirestoreDb()) {
-      const q = query(collection(db, 'alertLogs'), orderBy('sentAt', 'desc'));
-      const snapshot = await getDocs(q);
-      return snapshot.docs.map(docSnap => {
-        const data = docSnap.data();
-        return {
-          id: docSnap.id,
-          ...data,
-          sentAt: toIsoTimestamp(data.sentAt)
-        } as AlertLog;
-      });
-    }
-    return getLocalCollection('init_alert_logs');
   },
 
   // ==========================================

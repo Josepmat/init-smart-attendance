@@ -1,5 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
 import { 
   Calendar, 
   MapPin, 
@@ -11,34 +10,20 @@ import {
   ExternalLink,
   Download,
   AlertTriangle,
-  Copy,
-  Mail,
-  Send,
-  CheckCircle2
+  Copy
 } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
-import { dbService, DEFAULT_EMAIL_CONFIG } from '../services/db';
-import type { Meeting, Member, EmailAlertConfig, AlertLog } from '../services/db';
-import {
-  isEmailConfigComplete,
-  partitionAlertRecipients,
-  sendMeetingAlerts
-} from '../services/email';
-import type { AlertSendProgress, AlertDispatchResult } from '../services/email';
-import { useAuth } from '../context/AuthContext';
+import { dbService } from '../services/db';
+import type { Meeting } from '../services/db';
 import { useToast } from '../context/ToastContext';
 import { Modal } from '../components/Modal';
 import { getLocalDateString } from '../utils/date';
 
 export const Meetings: React.FC = () => {
   const { showToast } = useToast();
-  const { user } = useAuth();
   
   // Data State
   const [meetings, setMeetings] = useState<Meeting[]>([]);
-  const [members, setMembers] = useState<Member[]>([]);
-  const [emailConfig, setEmailConfig] = useState<EmailAlertConfig>(DEFAULT_EMAIL_CONFIG);
-  const [alertLogs, setAlertLogs] = useState<AlertLog[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Modals
@@ -46,7 +31,6 @@ export const Meetings: React.FC = () => {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [showAlertModal, setShowAlertModal] = useState(false);
 
   // Focus Items
   const [selectedMeeting, setSelectedMeeting] = useState<Meeting | null>(null);
@@ -58,32 +42,10 @@ export const Meetings: React.FC = () => {
   const [date, setDate] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
-  const [sendAlertOnCreate, setSendAlertOnCreate] = useState(false);
-
-  // Alert Dispatch State
-  const [sendingAlert, setSendingAlert] = useState(false);
-  const [alertProgress, setAlertProgress] = useState<AlertSendProgress | null>(null);
-  const [alertResult, setAlertResult] = useState<AlertDispatchResult | null>(null);
-
-  const loadAlertMetadata = useCallback(async () => {
-    try {
-      const [mems, eCfg, logs] = await Promise.all([
-        dbService.getMembers(),
-        dbService.getEmailConfig(),
-        dbService.getAlertLogs()
-      ]);
-      setMembers(mems);
-      setEmailConfig(eCfg);
-      setAlertLogs(logs);
-    } catch {
-      // Non-fatal metadata load failure
-    }
-  }, []);
 
   // Fetch real-time meetings
   useEffect(() => {
     const safetyTimer = setTimeout(() => setLoading(false), 6000);
-    loadAlertMetadata();
     const unsub = dbService.subscribeToMeetings(
       (meets) => {
         setMeetings(meets);
@@ -100,7 +62,7 @@ export const Meetings: React.FC = () => {
       clearTimeout(safetyTimer);
       unsub();
     };
-  }, [showToast, loadAlertMetadata]);
+  }, [showToast]);
 
   const resetForm = () => {
     setTitle('');
@@ -114,20 +76,13 @@ export const Meetings: React.FC = () => {
   const handleOpenAdd = async () => {
     resetForm();
     const now = new Date();
-    const [settings, eCfg, mems] = await Promise.all([
-      dbService.getSettings(),
-      dbService.getEmailConfig(),
-      dbService.getMembers()
-    ]);
-    setEmailConfig(eCfg);
-    setMembers(mems);
+    const settings = await dbService.getSettings();
     const end = new Date(now.getTime() + settings.defaultSessionDuration * 60000);
     const fmt = (d: Date) =>
       `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     setDate(getLocalDateString(now));
     setStartTime(fmt(now));
     setEndTime(fmt(end));
-    setSendAlertOnCreate(eCfg.enabled && isEmailConfigComplete(eCfg));
     setShowAddModal(true);
   };
 
@@ -154,32 +109,17 @@ export const Meetings: React.FC = () => {
     }
 
     try {
-      const payload = {
+      await dbService.createMeeting({
         meetingTitle: title.trim(),
         description: description.trim(),
         venue: venue.trim(),
         date,
         startTime,
         endTime
-      };
-      const newMeetingId = await dbService.createMeeting(payload);
+      });
       showToast("Meeting created successfully!", "success");
       setShowAddModal(false);
       resetForm();
-
-      if (sendAlertOnCreate) {
-        const createdMeeting: Meeting = {
-          id: newMeetingId,
-          ...payload,
-          attendanceOpen: true,
-          createdAt: new Date().toISOString()
-        };
-        setSelectedMeeting(createdMeeting);
-        setAlertProgress(null);
-        setAlertResult(null);
-        setShowAlertModal(true);
-        await executeSendAlerts(createdMeeting);
-      }
     } catch (err: any) {
       showToast(err.message || "Failed to create meeting.", "error");
     }
@@ -250,52 +190,6 @@ export const Meetings: React.FC = () => {
     setShowQrModal(true);
   };
 
-  const handleOpenAlertModal = async (meet: Meeting) => {
-    setSelectedMeeting(meet);
-    setAlertProgress(null);
-    setAlertResult(null);
-    setShowAlertModal(true);
-    await loadAlertMetadata();
-  };
-
-  const executeSendAlerts = async (targetMeeting: Meeting) => {
-    if (!targetMeeting.id) return;
-    setSendingAlert(true);
-    setAlertResult(null);
-    setAlertProgress(null);
-
-    try {
-      const [latestMembers, latestConfig] = await Promise.all([
-        dbService.getMembers(),
-        dbService.getEmailConfig()
-      ]);
-      setMembers(latestMembers);
-      setEmailConfig(latestConfig);
-
-      const result = await sendMeetingAlerts(
-        targetMeeting,
-        latestMembers,
-        latestConfig,
-        getAttendanceUrl(targetMeeting.id),
-        (prog) => setAlertProgress(prog),
-        user?.email || user?.displayName || 'Admin'
-      );
-
-      setAlertResult(result);
-      await loadAlertMetadata();
-
-      if (result.failed === 0) {
-        showToast(`Meeting alert emailed to ${result.sent} member(s)!`, "success");
-      } else {
-        showToast(`Sent ${result.sent} email(s), ${result.failed} failed.`, "warning");
-      }
-    } catch (err: any) {
-      showToast(err?.message || "Failed to send meeting alerts.", "error");
-    } finally {
-      setSendingAlert(false);
-    }
-  };
-
   const handleDownloadQr = () => {
     if (!selectedMeeting) return;
     const canvas = document.getElementById('meeting-qr-canvas') as HTMLCanvasElement | null;
@@ -353,17 +247,9 @@ export const Meetings: React.FC = () => {
                 
                 {/* Header status toggle */}
                 <div style={cardHeaderStyle}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                      ID: {meet.id?.substring(0, 8)}
-                    </span>
-                    {alertLogs.some(l => l.meetingId === meet.id && l.sentCount > 0) && (
-                      <span className="badge badge-primary" style={{ fontSize: '0.68rem', padding: '2px 8px' }}>
-                        <Mail size={10} />
-                        Alerted
-                      </span>
-                    )}
-                  </div>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                    ID: {meet.id?.substring(0, 8)}
+                  </span>
                   
                   <div style={toggleContainer}>
                     <span style={{ fontSize: '0.75rem', fontWeight: 600, color: meet.attendanceOpen ? 'var(--primary)' : 'var(--text-secondary)' }}>
@@ -403,7 +289,7 @@ export const Meetings: React.FC = () => {
                 <div style={dividerStyle} />
 
                 {/* Action button bar */}
-                <div style={{ ...actionsRow, gap: '8px', flexWrap: 'wrap' }}>
+                <div style={actionsRow}>
                   <button 
                     className="btn btn-outline" 
                     style={{ padding: '8px 12px', fontSize: '0.85rem' }} 
@@ -412,16 +298,6 @@ export const Meetings: React.FC = () => {
                   >
                     <QrCode size={16} />
                     <span>QR Code</span>
-                  </button>
-
-                  <button
-                    className="btn btn-secondary"
-                    style={{ padding: '8px 12px', fontSize: '0.85rem', borderColor: 'rgba(0, 255, 136, 0.2)', color: 'var(--primary)' }}
-                    onClick={() => handleOpenAlertModal(meet)}
-                    title="Send Email Alert to Registered Members"
-                  >
-                    <Mail size={15} />
-                    <span>Send Alert</span>
                   </button>
 
                   <div style={{ display: 'flex', gap: '8px', marginLeft: 'auto' }}>
@@ -535,22 +411,6 @@ export const Meetings: React.FC = () => {
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'rgba(0, 255, 136, 0.03)', border: '1px solid rgba(0, 255, 136, 0.12)' }}>
-            <input
-              type="checkbox"
-              id="sendAlertOnCreate"
-              checked={sendAlertOnCreate}
-              onChange={(e) => setSendAlertOnCreate(e.target.checked)}
-              style={{ marginTop: '3px', accentColor: 'var(--primary)', cursor: 'pointer' }}
-            />
-            <label htmlFor="sendAlertOnCreate" style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', cursor: 'pointer', lineHeight: 1.4 }}>
-              <strong style={{ color: '#fff', display: 'block' }}>Send email alert to active members</strong>
-              {emailConfig.enabled && isEmailConfigComplete(emailConfig)
-                ? `Will email ${partitionAlertRecipients(members).eligible.length} active member(s) with registered emails.`
-                : 'EmailJS not configured yet — you can set keys in Settings.'}
-            </label>
-          </div>
-
           <div style={modalButtons}>
             <button type="button" className="btn btn-secondary" onClick={() => setShowAddModal(false)}>
               Cancel
@@ -631,22 +491,6 @@ export const Meetings: React.FC = () => {
                 required
               />
             </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'rgba(0, 255, 136, 0.03)', border: '1px solid rgba(0, 255, 136, 0.12)' }}>
-            <input
-              type="checkbox"
-              id="sendAlertOnCreate"
-              checked={sendAlertOnCreate}
-              onChange={(e) => setSendAlertOnCreate(e.target.checked)}
-              style={{ marginTop: '3px', accentColor: 'var(--primary)', cursor: 'pointer' }}
-            />
-            <label htmlFor="sendAlertOnCreate" style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', cursor: 'pointer', lineHeight: 1.4 }}>
-              <strong style={{ color: '#fff', display: 'block' }}>Send email alert to active members</strong>
-              {emailConfig.enabled && isEmailConfigComplete(emailConfig)
-                ? `Will email ${partitionAlertRecipients(members).eligible.length} active member(s) with registered emails.`
-                : 'EmailJS not configured yet — you can set keys in Settings.'}
-            </label>
           </div>
 
           <div style={modalButtons}>
@@ -749,138 +593,6 @@ export const Meetings: React.FC = () => {
             </button>
           </div>
         </div>
-      </Modal>
-
-      {/* SEND MEETING EMAIL ALERT MODAL */}
-      <Modal
-        isOpen={showAlertModal}
-        onClose={() => !sendingAlert && setShowAlertModal(false)}
-        title="Send Meeting Email Alert"
-      >
-        {selectedMeeting && (() => {
-          const { eligible, skippedInactive, skippedNoEmail } = partitionAlertRecipients(members);
-          const ready = emailConfig.enabled && isEmailConfigComplete(emailConfig);
-
-          return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-              <div className="glass-panel" style={{ padding: '14px 16px', background: 'rgba(255,255,255,0.02)' }}>
-                <p style={{ fontSize: '1rem', fontWeight: 700, color: '#fff', marginBottom: '4px' }}>
-                  {selectedMeeting.meetingTitle}
-                </p>
-                <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                  {selectedMeeting.date} • {selectedMeeting.startTime} - {selectedMeeting.endTime} • {selectedMeeting.venue}
-                </p>
-              </div>
-
-              {!ready && (
-                <div className="glass-panel" style={{ padding: '14px 16px', borderColor: 'rgba(255, 204, 0, 0.35)', background: 'rgba(255, 204, 0, 0.05)' }}>
-                  <p style={{ fontSize: '0.88rem', color: 'var(--warning)', fontWeight: 600, marginBottom: '6px' }}>
-                    EmailJS Setup Required
-                  </p>
-                  <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.45, marginBottom: '10px' }}>
-                    Add your EmailJS Service ID, Template ID, and Public Key in Settings before dispatching meeting alert emails.
-                  </p>
-                  <Link to="/settings" className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '0.8rem' }}>
-                    Go to Settings
-                  </Link>
-                </div>
-              )}
-
-              {/* Recipient breakdown */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
-                <div className="glass-panel" style={{ padding: '12px', textAlign: 'center', background: 'rgba(0,255,136,0.04)', borderColor: 'rgba(0,255,136,0.2)' }}>
-                  <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--primary)' }}>{eligible.length}</div>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Valid Emails</div>
-                </div>
-                <div className="glass-panel" style={{ padding: '12px', textAlign: 'center', background: 'rgba(255,255,255,0.02)' }}>
-                  <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--warning)' }}>{skippedNoEmail.length}</div>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Missing Email</div>
-                </div>
-                <div className="glass-panel" style={{ padding: '12px', textAlign: 'center', background: 'rgba(255,255,255,0.02)' }}>
-                  <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--text-muted)' }}>{skippedInactive.length}</div>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Inactive</div>
-                </div>
-              </div>
-
-              {eligible.length > 0 && !sendingAlert && !alertResult && (
-                <div className="glass-panel" style={{ padding: '12px 14px', maxHeight: '140px', overflowY: 'auto', background: 'rgba(0,0,0,0.25)' }}>
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '8px' }}>
-                    Recipients Preview
-                  </p>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {eligible.map(m => (
-                      <div key={m.id || m.admissionNumber} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}>
-                        <span style={{ color: '#fff', fontWeight: 500 }}>{m.name}</span>
-                        <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{m.email}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Live progress */}
-              {sendingAlert && alertProgress && (
-                <div className="glass-panel" style={{ padding: '16px', background: 'rgba(0, 255, 136, 0.04)', borderColor: 'rgba(0, 255, 136, 0.25)' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '8px' }}>
-                    <span style={{ color: 'var(--primary)', fontWeight: 600 }}>Sending to {alertProgress.memberName}...</span>
-                    <span style={{ fontFamily: 'var(--font-mono)', color: '#fff' }}>{alertProgress.current}/{alertProgress.total}</span>
-                  </div>
-                  <div style={{ height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
-                    <div
-                      style={{
-                        height: '100%',
-                        width: `${Math.round((alertProgress.current / alertProgress.total) * 100)}%`,
-                        background: 'var(--primary)',
-                        transition: 'width 0.25s ease'
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Completion result */}
-              {alertResult && (
-                <div className="glass-panel" style={{ padding: '14px 16px', background: 'rgba(0, 255, 136, 0.04)', borderColor: alertResult.failed === 0 ? 'rgba(0, 255, 136, 0.35)' : 'rgba(255, 204, 0, 0.35)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                    <CheckCircle2 size={18} color={alertResult.failed === 0 ? 'var(--primary)' : 'var(--warning)'} />
-                    <strong style={{ fontSize: '0.95rem', color: '#fff' }}>
-                      Dispatch Complete: {alertResult.sent} Sent, {alertResult.failed} Failed, {alertResult.skipped} Skipped
-                    </strong>
-                  </div>
-                  {alertResult.failures.length > 0 && (
-                    <div style={{ marginTop: '8px', fontSize: '0.78rem', color: 'var(--error)' }}>
-                      {alertResult.failures.map((f, idx) => (
-                        <div key={idx}>{f.name} ({f.email}): {f.reason}</div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowAlertModal(false)}
-                  disabled={sendingAlert}
-                >
-                  {alertResult ? 'Done' : 'Cancel'}
-                </button>
-                {!alertResult && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={sendingAlert || !ready || eligible.length === 0}
-                    onClick={() => executeSendAlerts(selectedMeeting)}
-                  >
-                    <Send size={15} />
-                    <span>{sendingAlert ? 'Sending Alerts...' : `Send to ${eligible.length} Member(s)`}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })()}
       </Modal>
     </div>
   );
